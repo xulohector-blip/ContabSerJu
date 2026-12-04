@@ -96,21 +96,22 @@ const col=v=>`var(--${v})`;
 let CFG=JSON.parse(localStorage.getItem('fbcfg')||'null');
 let baseline=null,busy=false,unsub=null;
 const clone=x=>JSON.parse(JSON.stringify(x));
-const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function canonical(x){if(Array.isArray(x))return x.map(canonical);if(x!==null&&typeof x==='object')return Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])]));return x;}
+const same=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
 function mergeChanges(base,next,remote){
  const out=clone(remote);
  for(const k of Object.keys(next)){if(same(base[k],next[k]))continue;
  if(Array.isArray(next[k])&&Array.isArray(base[k])&&Array.isArray(remote[k])&&[...next[k],...base[k],...remote[k]].every(x=>x&&x.id)){
  const b=new Map(base[k].map(x=>[x.id,x])),n=new Map(next[k].map(x=>[x.id,x])),r=new Map(remote[k].map(x=>[x.id,x]));
- for(const id of new Set([...b.keys(),...n.keys()])){if(same(b.get(id),n.get(id)))continue;if(!same(b.get(id),r.get(id)))throw Error('Otro móvil cambió el mismo registro.');if(n.has(id))r.set(id,n.get(id));else r.delete(id);}out[k]=[...r.values()];
- }else{if(!same(base[k],remote[k]))throw Error('Otro móvil cambió estos datos.');out[k]=clone(next[k]);}}return out;
+ for(const id of new Set([...b.keys(),...n.keys()])){if(same(b.get(id),n.get(id)))continue;if(same(n.get(id),r.get(id)))continue;if(!same(b.get(id),r.get(id)))throw Error('Otro móvil cambió el mismo registro.');if(n.has(id))r.set(id,n.get(id));else r.delete(id);}out[k]=[...r.values()];
+ }else{if(same(next[k],remote[k]))continue;if(!same(base[k],remote[k]))throw Error('Otro móvil cambió estos datos.');out[k]=clone(next[k]);}}return out;
 }
 async function save(){
- if(!CFG){localStorage.setItem('db',JSON.stringify(DB));render();return;}
- if(!ref||!baseline||busy){if(baseline)DB=clone(baseline);render();alert('Espera a que termine la sincronización.');return;}
+ if(!CFG){localStorage.setItem('db',JSON.stringify(DB));render();return true;}
+ if(!ref||!baseline||busy){if(baseline)DB=clone(baseline);render();alert('Espera a que termine la sincronización.');return false;}
  const next=clone(DB),base=clone(baseline),target=ref;busy=true;render();
- try{const result=await firebase.firestore().runTransaction(async tx=>{const snap=await tx.get(target);const remote=snap.exists?{...empty(),...snap.data().d}:base;const merged=mergeChanges(base,next,remote);tx.set(target,{d:merged});return merged;});baseline=clone(result);DB=clone(result);localStorage.setItem('db',JSON.stringify(DB));}
- catch(e){alert('No se guardó el cambio: '+e.message);try{const snap=await target.get({source:'server'});if(snap.exists)baseline={...empty(),...snap.data().d};}catch(_){}DB=clone(baseline);}
+ try{const result=await firebase.firestore().runTransaction(async tx=>{const snap=await tx.get(target);const remote=snap.exists?{...empty(),...snap.data().d}:base;const merged=mergeChanges(base,next,remote);tx.set(target,{d:merged});return merged;});baseline=clone(result);DB=clone(result);localStorage.setItem('db',JSON.stringify(DB));return true;}
+ catch(e){alert('No se guardó el cambio: '+e.message);try{const snap=await target.get({source:'server'});if(snap.exists)baseline={...empty(),...snap.data().d};}catch(_){}DB=clone(baseline);return false;}
  finally{busy=false;render();}
 }
 const loadJs=u=>new Promise((r,j)=>{const s=document.createElement('script');s.src=u;s.onload=r;s.onerror=j;document.head.appendChild(s)});
@@ -124,8 +125,8 @@ async function boot(){
     firebase.auth().onAuthStateChanged(u=>{
       if(unsub)unsub();ref=null;baseline=null;$('#login').hidden=!!u;$('#login').style.display=u?'none':'flex';if(!u)return;
       ref=firebase.firestore().collection('hogares').doc(u.uid);
-      unsub=ref.onSnapshot(s=>{
-        if(s.metadata.hasPendingWrites||busy)return;
+      unsub=ref.onSnapshot({includeMetadataChanges:true},s=>{
+        if(s.metadata.hasPendingWrites||s.metadata.fromCache||busy)return;
         if(s.exists){DB={...empty(),...s.data().d};baseline=clone(DB);localStorage.setItem('db',JSON.stringify(DB));render()}
         else {DB=empty();baseline=clone(DB);render();}
       });
@@ -348,7 +349,7 @@ async function imp(f){
     else{t.replace(/^\ufeff/,'').split(/\r?\n/).slice(1).filter(Boolean).forEach(l=>{const c=l.split(';');
       if(c[0]==='gasto')DB.exp.push({id:uid(),date:c[1],concept:c[2],amount:+c[3],cat:c[4],payer:c[5],type:c[6],personal:+c[7]||0,split:+c[8]||50});
       else if(c[0]==='ingreso')DB.inc.push({id:uid(),ym:c[1].slice(0,7),concept:c[2],amount:+c[3],who:c[5],rec:false})})}
-    save();alert('Importación completada');
+    if(await save())alert('Importación completada');
   }catch(e){alert('Archivo no válido')}
 }
 
@@ -358,7 +359,7 @@ function aiBlocks(t){if(t.length<=2400)return [t];const rows=t.split(/(?=^\s*\d{
 function openAI(){
  if($('#ai-test'))return;
  const d=document.createElement('div');d.id='ai-test';d.className='md';
- d.innerHTML=`<div class="sheet"><h3>✨ Asistente financiero IA</h3><small>Versión 9 · Borrador recuperable</small><p class="mu">Escribe movimientos sin nombres completos, IBAN, tarjetas ni otros datos identificativos. El texto se enviará a Gemini para clasificarlo.</p><label>Adjuntar PDF o fotografía (lectura local)<input id="ai-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp"></label><small>Revisa y elimina datos personales del texto extraído antes de analizar. Los extractos largos se dividen automáticamente.</small><textarea id="ai-text" rows="5" placeholder="Hoy 32,50 € en Mercadona y 40 € de gasolina"></textarea><p><button class="btn" id="ai-run">Analizar</button> <button class="btn g" id="ai-close">Cerrar</button></p><p id="ai-status" role="status"></p><small id="ai-local" role="status"></small><p><button class="btn g" id="ai-delete">Eliminar borrador</button></p><div id="ai-results"></div></div>`;
+ d.innerHTML=`<div class="sheet"><h3>✨ Asistente financiero IA</h3><small>Versión 10 · Sincronización corregida</small><p class="mu">Escribe movimientos sin nombres completos, IBAN, tarjetas ni otros datos identificativos. El texto se enviará a Gemini para clasificarlo.</p><label>Adjuntar PDF o fotografía (lectura local)<input id="ai-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp"></label><small>Revisa y elimina datos personales del texto extraído antes de analizar. Los extractos largos se dividen automáticamente.</small><textarea id="ai-text" rows="5" placeholder="Hoy 32,50 € en Mercadona y 40 € de gasolina"></textarea><p><button class="btn" id="ai-run">Analizar</button> <button class="btn g" id="ai-close">Cerrar</button></p><p id="ai-status" role="status"></p><small id="ai-local" role="status"></small><p><button class="btn g" id="ai-delete">Eliminar borrador</button></p><div id="ai-results"></div></div>`;
  document.body.appendChild(d);const $d=s=>d.querySelector(s),b=$d('#ai-run'),out=$d('#ai-status'),results=$d('#ai-results');
  let job=null; const textInput=$d('#ai-text'),closeBtn=$d('#ai-close');
  const user=typeof firebase!=='undefined'&&firebase.apps.length?firebase.auth().currentUser:null;

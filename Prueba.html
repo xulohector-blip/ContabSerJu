@@ -356,9 +356,31 @@ async function imp(f){
 function openAI(){
  if($('#ai-test'))return;
  const d=document.createElement('div');d.id='ai-test';d.className='md';
- d.innerHTML=`<div class="sheet"><h3>✨ Asistente financiero IA</h3><p class="mu">Escribe movimientos sin nombres completos, IBAN, tarjetas ni otros datos identificativos. El texto se enviará a Gemini para clasificarlo.</p><textarea id="ai-text" rows="5" placeholder="Hoy 32,50 € en Mercadona y 40 € de gasolina"></textarea><p><button class="btn" id="ai-run">Analizar</button> <button class="btn g" id="ai-close">Cerrar</button></p><p id="ai-status" role="status"></p><div id="ai-results"></div></div>`;
+ d.innerHTML=`<div class="sheet"><h3>✨ Asistente financiero IA</h3><p class="mu">Escribe movimientos sin nombres completos, IBAN, tarjetas ni otros datos identificativos. El texto se enviará a Gemini para clasificarlo.</p><label>Adjuntar PDF o fotografía (lectura local)<input id="ai-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp"></label><small>Revisa y elimina datos personales del texto extraído antes de analizar. Máximo 8.000 caracteres por análisis.</small><textarea id="ai-text" rows="5" placeholder="Hoy 32,50 € en Mercadona y 40 € de gasolina"></textarea><p><button class="btn" id="ai-run">Analizar</button> <button class="btn g" id="ai-close">Cerrar</button></p><p id="ai-status" role="status"></p><div id="ai-results"></div></div>`;
  document.body.appendChild(d);const $d=s=>d.querySelector(s),b=$d('#ai-run'),out=$d('#ai-status'),results=$d('#ai-results');
  $d('#ai-close').onclick=()=>d.remove();
+ const fileInput=$d('#ai-file');
+ fileInput.onchange=async()=>{
+ const f=fileInput.files[0];if(!f)return;
+ if(f.size>15000000){out.textContent='Archivo demasiado grande (máximo 15 MB).';return;}
+ b.disabled=true;fileInput.disabled=true;out.textContent='Extrayendo texto en el dispositivo…';
+ try{
+ let t='';
+ if(f.type==='application/pdf'||/\.pdf$/i.test(f.name)){
+ const pdfjs=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');
+ pdfjs.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+ const pdf=await pdfjs.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
+ if(pdf.numPages>20){await pdf.destroy();throw Error('Divide el PDF en bloques de hasta 20 páginas.');}
+ try{for(let i=1;i<=pdf.numPages;i++){const page=await pdf.getPage(i);const content=await page.getTextContent();let lastY=null;for(const item of content.items){if(!item.str)continue;const y=item.transform[5];if(lastY!==null&&Math.abs(y-lastY)>3)t+='\n';t+=item.str+(item.hasEOL?'\n':' ');lastY=y;}t+='\n';}}finally{await pdf.destroy();}
+ }else if(['image/jpeg','image/png','image/webp'].includes(f.type)){
+ if(!window.Tesseract)await loadJs('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+ const worker=await Tesseract.createWorker('spa+eng');try{t=(await worker.recognize(f)).data.text;}finally{await worker.terminate();}
+ }else throw Error('Formato no admitido.');
+ if(!t.trim())throw Error('No hay texto legible. Si es un PDF escaneado, usa una fotografía de cada página.');
+ $d('#ai-text').value=t.replace(/\b[A-Z]{2}\d{2}(?:[ -]?\d){12,30}\b/gi,'[IBAN oculto]').replace(/\b(?:\d[ -]?){13,19}\b/g,'[número oculto]');
+ out.textContent='Texto extraído. Revisa fechas, importes y datos personales antes de enviarlo. '+(t.length>8000?'Divide el texto en bloques de hasta 8.000 caracteres.':'');
+ }catch(e){out.textContent='No se pudo leer: '+e.message;}finally{b.disabled=false;fileInput.disabled=false;fileInput.value='';}
+ };
  const norm=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
  const dup=(db,x)=> (x.kind==='gasto'?db.exp:db.inc).some(e=>Math.round(e.amount*100)===Math.round(x.amount*100)&&(e.date===x.date||(!e.date&&e.ym===x.date.slice(0,7)))&&(norm(e.concept)===norm(x.concept)|| (e.account&&e.account===x.account))) || (x.kind==='ingreso'&&db.inc.some(e=>e.rec&&e.ym<=x.date.slice(0,7)&&Math.round(e.amount*100)===Math.round(x.amount*100)&&e.who===x.who)) || (x.kind==='gasto'&&db.fix.some(f=>f.vs?.length&&f.vs[0].from<=x.date.slice(0,7)&&Math.round(fAmt(f,x.date.slice(0,7))*100)===Math.round(x.amount*100)));
  b.onclick=async()=>{
@@ -375,6 +397,10 @@ function openAI(){
  for(const x of a){if(!x||typeof x.concept!=='string')continue;const c=document.createElement('div');c.className='card';const k=['gasto','ingreso'].includes(x.kind)?x.kind:'revisar';
  c.innerHTML=`<label><input type="checkbox" name="pick" ${k==='revisar'?'disabled':''}> Seleccionar (${esc(k)})</label><label>Concepto<input name="concept" value="${esc(x.concept)}"></label><div class="f2"><label>Importe €<input name="amount" type="number" step="0.01" min="0.01" value="${esc(x.amount)}"></label><label>Fecha<input name="date" type="date" value="${esc(x.date||today())}"></label></div><label>Categoría<select name="cat">${CATS.map(v=>`<option ${v===x.cat?'selected':''}>${esc(v)}</option>`).join('')}</select></label><label>Persona<select name="who"><option value="">Selecciona</option>${(k==='ingreso'?PSC:PS).map(([v,n])=>`<option value="${v}">${esc(n)}</option>`).join('')}</select></label><label>Tipo de gasto<select name="type"><option value="">Selecciona</option><option value="I">Individual</option><option value="C">Compartido 50/50</option></select></label><label>Cuenta<select name="account">${bankOpts().map(([v,n])=>`<option value="${esc(v)}">${n}</option>`).join('')}</select></label><small>${k==='revisar'?'Registrar manualmente: devolución, transferencia o duda.':'Los posibles duplicados se bloquearán al guardar.'}</small>`;
  if(k==='ingreso')c.querySelector('[name=type]').parentElement.hidden=true;results.append(c);cards.push({c,k});}
+ const bulk=document.createElement('div');bulk.className='card';bulk.innerHTML=`<h3>Asignación en bloque</h3><label>Persona<select name="bulkWho"><option value="">Sin cambiar</option>${PS.map(([v,n])=>`<option value="${v}">${esc(n)}</option>`).join('')}</select></label><label>Cuenta<select name="bulkAccount"><option value="__keep">Sin cambiar</option>${bankOpts().map(([v,n])=>`<option value="${esc(v)}">${n}</option>`).join('')}</select></label><label>Tipo de gasto<select name="bulkType"><option value="">Sin cambiar</option><option value="I">Individual</option><option value="C">Compartido 50/50</option></select></label><button class="btn g" data-act="apply">Aplicar a todos</button> <button class="btn g" data-act="pick">Seleccionar todos</button> <button class="btn g" data-act="none">Deseleccionar todos</button>`;
+ results.prepend(bulk);bulk.querySelector('[data-act=apply]').onclick=()=>{const v=n=>bulk.querySelector('[name='+n+']').value;for(const {c,k} of cards){if(k==='revisar')continue;if(v('bulkWho'))c.querySelector('[name=who]').value=v('bulkWho');if(v('bulkAccount')!=='__keep')c.querySelector('[name=account]').value=v('bulkAccount');if(k==='gasto'&&v('bulkType'))c.querySelector('[name=type]').value=v('bulkType');c.dispatchEvent(new Event('change'));}};
+ for(const act of ['pick','none'])bulk.querySelector('[data-act='+act+']').onclick=()=>{for(const {c,k} of cards)if(k!=='revisar')c.querySelector('[name=pick]').checked=act==='pick';};
+ for(const {c,k} of cards){if(k==='revisar')continue;const hint=document.createElement('small');hint.style.display='block';c.append(hint);const check=()=>{const v=n=>c.querySelector('[name='+n+']').value;hint.textContent=dup(DB,{kind:k,concept:v('concept'),amount:Number(v('amount')),date:v('date'),who:v('who'),account:v('account')})?'⚠ Posible duplicado: se omitirá al guardar.':'';};c.addEventListener('change',check);check();}
  const saveBtn=document.createElement('button');saveBtn.className='btn';saveBtn.textContent='Guardar seleccionados';results.append(saveBtn);
  saveBtn.onclick=async()=>{if(busy||!ref||!baseline){out.textContent='Espera a la sincronización.';return;}const selected=[];
  for(const {c,k} of cards){const v=n=>c.querySelector('[name='+n+']').value;if(!c.querySelector('[name=pick]').checked||k==='revisar')continue;const x={kind:k,concept:v('concept').trim(),amount:Math.round(Number(v('amount'))*100)/100,date:v('date'),cat:v('cat'),who:v('who'),type:v('type'),account:v('account')};if(!x.concept||!Number.isFinite(x.amount)||x.amount<=0||!/^\d{4}-\d{2}-\d{2}$/.test(x.date)||!x.who||(k==='gasto'&&!x.type)){out.textContent='Completa los campos de los seleccionados.';return;}selected.push(x);}

@@ -358,13 +358,14 @@ function aiBlocks(t){if(t.length<=2400)return [t];const rows=t.split(/(?=^\s*\d{
 function openAI(){
  if($('#ai-test'))return;
  const d=document.createElement('div');d.id='ai-test';d.className='md';
- d.innerHTML=`<div class="sheet"><h3>✨ Asistente financiero IA</h3><p class="mu">Escribe movimientos sin nombres completos, IBAN, tarjetas ni otros datos identificativos. El texto se enviará a Gemini para clasificarlo.</p><label>Adjuntar PDF o fotografía (lectura local)<input id="ai-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp"></label><small>Revisa y elimina datos personales del texto extraído antes de analizar. Los extractos largos se dividen automáticamente.</small><textarea id="ai-text" rows="5" placeholder="Hoy 32,50 € en Mercadona y 40 € de gasolina"></textarea><p><button class="btn" id="ai-run">Analizar</button> <button class="btn g" id="ai-close">Cerrar</button></p><p id="ai-status" role="status"></p><div id="ai-results"></div></div>`;
+ d.innerHTML=`<div class="sheet"><h3>✨ Asistente financiero IA</h3><small>Versión de prueba 04/12 · PDF sin límite de páginas</small><p class="mu">Escribe movimientos sin nombres completos, IBAN, tarjetas ni otros datos identificativos. El texto se enviará a Gemini para clasificarlo.</p><label>Adjuntar PDF o fotografía (lectura local)<input id="ai-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp"></label><small>Revisa y elimina datos personales del texto extraído antes de analizar. Los extractos largos se dividen automáticamente.</small><textarea id="ai-text" rows="5" placeholder="Hoy 32,50 € en Mercadona y 40 € de gasolina"></textarea><p><button class="btn" id="ai-run">Analizar</button> <button class="btn g" id="ai-close">Cerrar</button></p><p id="ai-status" role="status"></p><div id="ai-results"></div></div>`;
  document.body.appendChild(d);const $d=s=>d.querySelector(s),b=$d('#ai-run'),out=$d('#ai-status'),results=$d('#ai-results');
  $d('#ai-close').onclick=()=>d.remove();
  const fileInput=$d('#ai-file');
  fileInput.onchange=async()=>{
  const f=fileInput.files[0];if(!f)return;
- if(f.size>15000000){out.textContent='Archivo demasiado grande (máximo 15 MB).';return;}
+ $d('#ai-text').value='';results.replaceChildren();out.textContent='';
+ if(f.size>15000000){out.textContent='Archivo demasiado grande (máximo 15 MB).';fileInput.value='';return;}
  b.disabled=true;fileInput.disabled=true;out.textContent='Extrayendo texto en el dispositivo…';
  try{
  let t='';
@@ -387,7 +388,7 @@ function openAI(){
  b.onclick=async()=>{
  const raw=redact($d('#ai-text').value.trim());$d('#ai-text').value=raw;if(!raw||raw.length>300000){out.textContent='Introduce entre 1 y 300.000 caracteres.';return;}
  if(!confirm('¿Enviar este texto a Gemini? Revisa que no contenga datos identificativos.'))return;
- b.disabled=true;results.replaceChildren();out.textContent='Analizando…';
+ b.disabled=true;fileInput.disabled=true;results.replaceChildren();out.textContent='Analizando…';
  try{
  const u=typeof firebase!=='undefined'&&firebase.apps.length?firebase.auth().currentUser:null;if(!u)throw Error('Inicia sesión primero.');
  const blocks=aiBlocks(raw),a=[];
@@ -417,7 +418,7 @@ function openAI(){
  for(const {c,k} of cards){const v=n=>c.querySelector('[name='+n+']').value;if(!c.querySelector('[name=pick]').checked||k==='revisar')continue;const x={kind:k,concept:v('concept').trim(),amount:Math.round(Number(v('amount'))*100)/100,date:v('date'),cat:v('cat'),who:v('who'),type:v('type'),account:v('account')};if(!x.concept||!Number.isFinite(x.amount)||x.amount<=0||!/^\d{4}-\d{2}-\d{2}$/.test(x.date)||!x.who||(k==='gasto'&&!x.type)){out.textContent='Completa los campos de los seleccionados.';return;}selected.push(x);}
  if(!selected.length)return;if(!confirm('¿Guardar '+selected.length+' movimientos seleccionados? Los posibles duplicados se omitirán.'))return;
  busy=true;saveBtn.disabled=true;b.disabled=true;render();try{const target=ref;const res=await firebase.firestore().runTransaction(async tx=>{const snap=await tx.get(target);if(!snap.exists)throw Error('No existe el hogar');const db={...empty(),...snap.data().d};let count=0;for(const x of selected){if(dup(db,x))continue;if(x.account&&!db.accounts.some(a=>a.id===x.account))throw Error('Cuenta no disponible');const common={id:uid(),concept:x.concept,amount:x.amount,date:x.date,account:x.account};if(x.kind==='gasto')db.exp.push({...common,cat:x.cat,payer:x.who,type:x.type,personal:0,split:50});else db.inc.push({...common,who:x.who,ym:x.date.slice(0,7),rec:false});count++;}if(count)tx.set(target,{d:db});return {db,count};});DB=clone(res.db);baseline=clone(DB);localStorage.setItem('db',JSON.stringify(DB));results.replaceChildren();out.textContent='Guardados: '+res.count+' · Omitidos por posible duplicado: '+(selected.length-res.count); }catch(e){out.textContent='No se confirmó el guardado: '+e.message;}finally{busy=false;b.disabled=false;saveBtn.disabled=false;render();}};
- }catch(e){out.textContent='No se pudo analizar: '+e.message;}finally{b.disabled=false;}
+ }catch(e){out.textContent='No se pudo analizar: '+e.message;}finally{b.disabled=false;fileInput.disabled=false;}
  };
 }
 

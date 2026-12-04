@@ -372,8 +372,7 @@ function openAI(){
  const pdfjs=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');
  pdfjs.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
  const pdf=await pdfjs.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
- if(pdf.numPages>20){await pdf.destroy();throw Error('Divide el PDF en bloques de hasta 20 páginas.');}
- try{for(let i=1;i<=pdf.numPages;i++){const page=await pdf.getPage(i);const content=await page.getTextContent();let lastY=null;for(const item of content.items){if(!item.str)continue;const y=item.transform[5];if(lastY!==null&&Math.abs(y-lastY)>3)t+='\n';t+=item.str+(item.hasEOL?'\n':' ');lastY=y;}t+='\n';}}finally{await pdf.destroy();}
+ try{for(let i=1;i<=pdf.numPages;i++){out.textContent=`Leyendo página ${i} de ${pdf.numPages}…`;const page=await pdf.getPage(i);const content=await page.getTextContent();let lastY=null;for(const item of content.items){if(!item.str)continue;const y=item.transform[5];if(lastY!==null&&Math.abs(y-lastY)>3)t+='\n';t+=item.str+(item.hasEOL?'\n':' ');lastY=y;}t+='\n';page.cleanup();if(i%5===0)await new Promise(r=>setTimeout(r,0));}}finally{await pdf.destroy();}
  }else if(['image/jpeg','image/png','image/webp'].includes(f.type)){
  if(!window.Tesseract)await loadJs('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
  const worker=await Tesseract.createWorker('spa+eng');try{t=(await worker.recognize(f)).data.text;}finally{await worker.terminate();}
@@ -386,7 +385,7 @@ function openAI(){
  const norm=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
  const dup=(db,x)=> (x.kind==='gasto'?db.exp:db.inc).some(e=>Math.round(e.amount*100)===Math.round(x.amount*100)&&(e.date===x.date||(!e.date&&e.ym===x.date.slice(0,7)))&&(norm(e.concept)===norm(x.concept)|| (e.account&&e.account===x.account))) || (x.kind==='ingreso'&&db.inc.some(e=>e.rec&&e.ym<=x.date.slice(0,7)&&Math.round(e.amount*100)===Math.round(x.amount*100)&&e.who===x.who)) || (x.kind==='gasto'&&db.fix.some(f=>f.vs?.length&&f.vs[0].from<=x.date.slice(0,7)&&Math.round(fAmt(f,x.date.slice(0,7))*100)===Math.round(x.amount*100)));
  b.onclick=async()=>{
- const raw=redact($d('#ai-text').value.trim());$d('#ai-text').value=raw;if(!raw||raw.length>80000){out.textContent='Introduce entre 1 y 80.000 caracteres.';return;}
+ const raw=redact($d('#ai-text').value.trim());$d('#ai-text').value=raw;if(!raw||raw.length>300000){out.textContent='Introduce entre 1 y 300.000 caracteres.';return;}
  if(!confirm('¿Enviar este texto a Gemini? Revisa que no contenga datos identificativos.'))return;
  b.disabled=true;results.replaceChildren();out.textContent='Analizando…';
  try{
